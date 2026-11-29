@@ -33,6 +33,26 @@ tabbed dropdown panel, and a live radar map — all keyless.
 Fetches run through a per-location file bus (`~/.local/state/gdeyoung.weather/`)
 — the bar label and panel can never disagree.
 
+### What's new
+
+- **v0.3.1** — Every fetch now has a hard deadline. Each one-shot run starts
+  under `timeout(1)` (`Probe.js`: 25 s for the forecast + air-quality
+  pipeline — two sequential curls at `--max-time 10` each; 10 s each for the
+  geocode lookup, the [+] tab's city search and the radar frame — each a
+  single curl at `--max-time 8`), so a stalled `curl` — or anything it
+  spawned — is terminated with all of its descendants and the next refresh,
+  panel open, ⟳ or Enter starts a fresh run; before, one stalled fetch kept
+  its `Process` "running" forever and every later trigger was a no-op until a
+  shell restart. A run that hit its deadline applies nothing (the previous
+  state file stays) and the radar caption says so instead of showing "radar
+  loading…" forever. Each fetch's last exit code (124/137 = deadline hit) and
+  the failure / deadline counters stay on the widget and the panel
+  (`*ProbeExit`, `probeFailures`, `probeDeadlines`). Tests:
+  `tests/deadline.test.mjs` (wrapper shape, a stalled `bash -c | jq` pipeline
+  killed with its descendants, the real fetches inside their deadlines, the
+  outer deadline above every inner `--max-time`, no bare one-shot `Process`
+  command left in the QML). From the marketplace review, #16029.
+
 ## Settings
 
 Configured via the plugin's gear/settings entry (or `~/.config/omarchy/shell.json`):

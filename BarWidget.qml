@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "Probe.js" as Probe
 
 // Bar entry for gdeyoung.weather: weather icon + current temperature for the
 // DEVICE location ("here"). Left click opens the tabbed panel (here + pinned
@@ -102,7 +103,7 @@ BarWidget {
     var aUrl = Model.buildAirUrl(lat, lon);
     var file = stateFile(key);
     var stamp = new Date().toISOString();
-    fetchProc.command = [
+    fetchProc.command = Probe.wrap(Probe.DEADLINE_MS.fetch, [
       "bash",
       "-c",
       "mkdir -p " + JSON.stringify(stateDir) +
@@ -111,24 +112,47 @@ BarWidget {
         " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(stamp) +
         " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(file + ".tmp") +
         " && mv " + JSON.stringify(file + ".tmp") + " " + JSON.stringify(file)
-    ];
+    ]);
     fetchProc.running = true;
   }
 
   property string pendingGeocodeKey: ""
 
   function geocodeThenFetch(name, key) {
-    geocodeProc.command = ["bash", "-c",
+    geocodeProc.command = Probe.wrap(Probe.DEADLINE_MS.geocode, ["bash", "-c",
       "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl(name)) +
-        " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'"];
+        " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'"]);
     geocodeProc.running = true;
     pendingGeocodeKey = key;
+  }
+
+  // ---- probe lifecycle (v0.3.1) -------------------------------------------
+  // Every one-shot command runs under a hard deadline (Probe.js). Last exit
+  // code per command: 0 = clean, 124/137 = the run hit its deadline. A run
+  // that did not exit cleanly leaves the previous state file in place (its
+  // output is incomplete and rejected), and `running` clears on process death,
+  // so the timer, the panel or the ⟳ that started it simply starts the next.
+  property int fetchProbeExit: -1
+  property int geocodeProbeExit: -1
+  property int probeFailures: 0      // non-zero exits since load
+  property int probeDeadlines: 0     // of those, runs killed at their deadline
+
+  function noteProbeExit(which: string, code: int) {
+    if (which === "fetch")
+      root.fetchProbeExit = code;
+    else
+      root.geocodeProbeExit = code;
+    if (code !== 0)
+      root.probeFailures++;
+    if (code === 124 || code === 137)
+      root.probeDeadlines++;
   }
 
   Process {
     id: fetchProc
     stdout: StdioCollector {}
     stderr: StdioCollector {}
+    onExited: function (code) { root.noteProbeExit("fetch", code) }
   }
 
   Process {
@@ -142,6 +166,7 @@ BarWidget {
       }
     }
     stderr: StdioCollector {}
+    onExited: function (code) { root.noteProbeExit("geocode", code) }
   }
 
   Timer {
