@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "gdeyoung.weather",
   "name": "WeatherX",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "gdeyoung",
   "license": "MIT",
   "description": "Extended weather: current temperature in the bar, enlarged tabbed dropdown — [Here] follows this device, pinned places, [+] adds any city via geocoding. Open-Meteo data: details grid with level bars, AQI, remaining-hours strip starting NOW, 7-day forecast, sun times, and a live keyless radar map (Esri basemap + RainViewer). No API key.",

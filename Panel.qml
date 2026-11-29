@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "Probe.js" as Probe
 
 // The gdeyoung.weather enlarged dropdown — tabbed: [Here] + pinned locations
 // + [+]. "Here" follows the device location and is what the bar shows; every
@@ -121,6 +122,29 @@ Panel {
     }
   }
 
+  // ---- probe lifecycle (v0.3.1) -------------------------------------------
+  // Every one-shot command runs under a hard deadline (Probe.js). Last exit
+  // code per command: 0 = clean, 124/137 = the run hit its deadline. A run
+  // that did not exit cleanly leaves the previous state in place (its output
+  // is incomplete and rejected), and `running` clears on process death, so
+  // the timer or the ⟳ that started it simply starts the next run.
+  property int searchProbeExit: -1
+  property int radarProbeExit: -1
+  readonly property int radarProbeDeadlineMs: Probe.DEADLINE_MS.radar
+  property int probeFailures: 0      // non-zero exits since load
+  property int probeDeadlines: 0     // of those, runs killed at their deadline
+
+  function noteProbeExit(which: string, code: int) {
+    if (which === "search")
+      root.searchProbeExit = code;
+    else
+      root.radarProbeExit = code;
+    if (code !== 0)
+      root.probeFailures++;
+    if (code === 124 || code === 137)
+      root.probeDeadlines++;
+  }
+
   // ---- geocode search (the [+] tab) ---------------------------------------
 
   property bool searching: false
@@ -131,9 +155,9 @@ Panel {
     var q = String(searchText || "").trim();
     if (q.length < 2)
       return;
-    searchProc.command = ["bash", "-c",
+    searchProc.command = Probe.wrap(Probe.DEADLINE_MS.search, ["bash", "-c",
       "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl(q))
-        + " | jq -c '[.results[]? | {name, admin1, country_code, latitude, longitude}]'"];
+        + " | jq -c '[.results[]? | {name, admin1, country_code, latitude, longitude}]'"]);
     searchProc.running = true;
   }
 
@@ -150,6 +174,7 @@ Panel {
       }
     }
     stderr: StdioCollector {}
+    onExited: function (code) { root.noteProbeExit("search", code) }
   }
 
   function addPinned(place) {
@@ -201,10 +226,12 @@ Panel {
   property real radarFrameTime: 0
 
   // The frame index is location-independent; only tile coords change per tab.
+  // A new run is a new start: the caption goes back to "loading" while it runs.
   function fetchRadar() {
-    radarProc.command = ["bash", "-c",
+    radarProbeExit = -1;
+    radarProc.command = Probe.wrap(Probe.DEADLINE_MS.radar, ["bash", "-c",
       "curl -fsS --max-time 8 https://api.rainviewer.com/public/weather-maps.json"
-        + " | jq -c '{host: .host, path: (.radar.past[-1].path // \"\"), time: (.radar.past[-1].time // 0)}'"];
+        + " | jq -c '{host: .host, path: (.radar.past[-1].path // \"\"), time: (.radar.past[-1].time // 0)}'"]);
     radarProc.running = true;
   }
 
@@ -222,6 +249,7 @@ Panel {
       }
     }
     stderr: StdioCollector {}
+    onExited: function (code) { root.noteProbeExit("radar", code) }
   }
 
   // Fetch on open and every 5 min while open (frames update ~10 min).
@@ -880,12 +908,19 @@ Panel {
             }
 
             Text {
+              // "radar loading…" only while no run has finished (v0.3.1): a run
+              // killed at its deadline — or one that failed — says so instead,
+              // and names a retry that exists (⟳, and the 5-minute timer).
               text: root.radarFrame
                 ? (root.radarFrameTime
                     ? Model.relativeAge(new Date(root.radarFrameTime * 1000).toISOString()) + " · "
                     : "")
                   + "© Esri · RainViewer"
-                : "radar loading…"
+                : root.radarProbeExit === -1
+                  ? "radar loading…"
+                  : (root.radarProbeExit === 124 || root.radarProbeExit === 137)
+                    ? "radar hit its " + (root.radarProbeDeadlineMs / 1000) + " s limit — ⟳ retries"
+                    : "radar unavailable — ⟳ retries"
               color: root.muted(0.35)
               font.family: root.fontFamily
               font.pixelSize: Style.font.body * 0.68
