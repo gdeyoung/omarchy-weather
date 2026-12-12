@@ -156,7 +156,7 @@ Panel {
     if (q.length < 2)
       return;
     searchProc.command = Probe.wrap(Probe.DEADLINE_MS.search, ["bash", "-c",
-      "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl(q))
+      Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(q))
         + " | jq -c '[.results[]? | {name, admin1, country_code, latitude, longitude}]'"]);
     searchProc.running = true;
   }

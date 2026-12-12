@@ -107,8 +107,8 @@ BarWidget {
       "bash",
       "-c",
       "mkdir -p " + JSON.stringify(stateDir) +
-        " ; f=$(curl -fsS --max-time 10 " + JSON.stringify(fUrl) + ") || exit 0" +
-        " ; a=$(curl -fsS --max-time 10 " + JSON.stringify(aUrl) + " | jq '.current // {}' 2>/dev/null || echo '{}')" +
+        " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(fUrl) + ") || exit 0" +
+        " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(aUrl) + " | jq '.current // {}' 2>/dev/null || echo '{}')" +
         " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(stamp) +
         " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(file + ".tmp") +
         " && mv " + JSON.stringify(file + ".tmp") + " " + JSON.stringify(file)
@@ -120,7 +120,7 @@ BarWidget {
 
   function geocodeThenFetch(name, key) {
     geocodeProc.command = Probe.wrap(Probe.DEADLINE_MS.geocode, ["bash", "-c",
-      "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl(name)) +
+      Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(name)) +
         " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'"]);
     geocodeProc.running = true;
     pendingGeocodeKey = key;

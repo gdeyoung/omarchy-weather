@@ -35,6 +35,17 @@ Fetches run through a per-location file bus (`~/.local/state/gdeyoung.weather/`)
 
 ### What's new
 
+- **v0.3.2** — Every Open-Meteo request now identifies the plugin
+  (`curl -A "gdeyoung-omarchy-weather (+https://github.com/gdeyoung/omarchy-weather)"`),
+  the user agent Open-Meteo asks clients to send. Ported from the stock 4.6
+  weather panel as hardening: the bare curl agent was still accepted on
+  2026-12-12, so nothing changes until Open-Meteo tightens access. One
+  builder (`Model.openMeteoCurl()`) serves the bar widget's forecast, air
+  and geocode fetches and the panel's city search; the radar (RainViewer)
+  is untouched. Test: `tests/deadline.test.mjs` pins the builder, that no
+  bare curl remains on an Open-Meteo URL, and that the agent arrives in
+  bash as one argument.
+
 - **v0.3.1** — Every fetch now has a hard deadline. Each one-shot run starts
   under `timeout(1)` (`Probe.js`: 25 s for the forecast + air-quality
   pipeline — two sequential curls at `--max-time 10` each; 10 s each for the

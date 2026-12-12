@@ -87,6 +87,18 @@ function buildGeocodeUrl(q) {
     + encodeURIComponent(q);
 }
 
+// Open-Meteo asks clients to identify themselves, and curl's default UA is the
+// first thing an API drops when it tightens access. (The stock 4.6 weather
+// panel sends the same kind of UA.) Plain characters only, no quotes: the
+// string is embedded in a bash command.
+var OPEN_METEO_USER_AGENT = "gdeyoung-omarchy-weather (+https://github.com/gdeyoung/omarchy-weather)";
+
+// The `curl` prefix for one Open-Meteo request: identified, failing on an
+// HTTP error, capped at `seconds`. Append the URL, quoted.
+function openMeteoCurl(seconds) {
+  return "curl -fsS -A " + JSON.stringify(OPEN_METEO_USER_AGENT) + " --max-time " + seconds + " ";
+}
+
 // ---- WMO weather codes ----------------------------------------------------
 
 var WMO = {

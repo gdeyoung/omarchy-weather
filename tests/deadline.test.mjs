@@ -85,14 +85,14 @@ const deviceLocation = () => {
 const loc = deviceLocation();
 const pipelines = (stateDir, units = "imperial") => ({
   fetch: "mkdir -p " + JSON.stringify(stateDir)
-    + " ; f=$(curl -fsS --max-time 10 " + JSON.stringify(Model.buildForecastUrl(loc.latitude, loc.longitude, units)) + ") || exit 0"
-    + " ; a=$(curl -fsS --max-time 10 " + JSON.stringify(Model.buildAirUrl(loc.latitude, loc.longitude)) + " | jq '.current // {}' 2>/dev/null || echo '{}')"
+    + " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildForecastUrl(loc.latitude, loc.longitude, units)) + ") || exit 0"
+    + " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildAirUrl(loc.latitude, loc.longitude)) + " | jq '.current // {}' 2>/dev/null || echo '{}')"
     + " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(new Date().toISOString())
     + " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(stateDir + "/here.json.tmp")
     + " && mv " + JSON.stringify(stateDir + "/here.json.tmp") + " " + JSON.stringify(stateDir + "/here.json"),
-  geocode: "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl(loc.name))
+  geocode: Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(loc.name))
     + " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'",
-  search: "curl -fsS --max-time 8 " + JSON.stringify(Model.buildGeocodeUrl("Kansas City"))
+  search: Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl("Kansas City"))
     + " | jq -c '[.results[]? | {name, admin1, country_code, latitude, longitude}]'",
   radar: "curl -fsS --max-time 8 https://api.rainviewer.com/public/weather-maps.json"
     + " | jq -c '{host: .host, path: (.radar.past[-1].path // \"\"), time: (.radar.past[-1].time // 0)}'",
@@ -187,7 +187,11 @@ const fnBody = (text, name) => {
   assert.ok(Number.isFinite(end), `${name}: end of function not found`);
   return rest.slice(0, end);
 };
-const curlBounds = (body) => [...body.matchAll(/--max-time (\d+)/g)].map((m) => Number(m[1]) * 1000);
+// A curl is either the Open-Meteo builder (identified + bounded) or a bare
+// `curl -fsS … --max-time N` (the radar host). Either way it carries a bound.
+const curlStarts = (body) => (body.match(/Model\.openMeteoCurl\(|curl -fsS/g) || []);
+const curlBounds = (body) => [...body.matchAll(/--max-time (\d+)|Model\.openMeteoCurl\((\d+)\)/g)]
+  .map((m) => Number(m[1] || m[2]) * 1000);
 
 test("every curl carries its own --max-time, below the outer deadline that wraps the same fetch", () => {
   const { DEADLINE_MS } = loadLib("Probe.js");
@@ -203,7 +207,7 @@ test("every curl carries its own --max-time, below the outer deadline that wraps
     // may be laid out over several lines, as fetchKey's is)
     assert.match(body, new RegExp(`\\.command = Probe\\.wrap\\(Probe\\.DEADLINE_MS\\.${key}, \\[\\s*"bash",\\s*"-c"`), `${fn}: not wrapped`);
     // every curl in it has an inner bound
-    const curls = (body.match(/curl -fsS/g) || []).length;
+    const curls = curlStarts(body).length;
     assert.ok(curls > 0, `${fn}: no curl`);
     assert.equal(curlBounds(body).length, curls, `${fn}: a curl without --max-time`);
     // and the outer clock never preempts the inner one: the sum of a
@@ -284,6 +288,28 @@ test("BarWidget.qml and Panel.qml import Probe.js the way Qt 6.12 accepts", () =
     assert.match(text, /^import "Probe\.js" as Probe$/m, `${file}: Probe import`);
     assert.doesNotMatch(text, /^\.import /m, `${file}: .import is rejected by Qt 6.12`);
   }
+});
+
+test("every Open-Meteo request identifies the plugin", () => {
+  // Open-Meteo asks clients to send a UA that names them; curl's default is
+  // the first thing an API drops when it tightens access (stock 4.6 weather does this).
+  assert.equal(Model.openMeteoCurl(8),
+    "curl -fsS -A " + JSON.stringify(Model.OPEN_METEO_USER_AGENT) + " --max-time 8 ");
+  assert.match(Model.OPEN_METEO_USER_AGENT, /^gdeyoung-omarchy-weather \(\+https:\/\/github\.com\/gdeyoung\/omarchy-weather\)$/);
+  assert.doesNotMatch(Model.OPEN_METEO_USER_AGENT, /["'\\\n]/, "the UA must stay a plain quoted word for bash");
+  for (const [file, fns] of [["BarWidget.qml", ["fetchKey", "geocodeThenFetch"]], ["Panel.qml", ["runSearch"]]]) {
+    for (const fn of fns) {
+      const body = fnBody(qml(file), fn);
+      assert.ok(body.includes("Model.openMeteoCurl("), `${file} ${fn}: does not use the identified curl`);
+      assert.doesNotMatch(body, /curl -fsS --max-time/, `${file} ${fn}: a bare curl remains`);
+    }
+  }
+  // the built command is valid bash and the UA arrives as ONE argument: a shell
+  // function standing in for curl prints the argv it was given (no network).
+  const r = run(["bash", "-c", "curl() { printf '%s\\n' \"$@\"; }\n" + Model.openMeteoCurl(8) + "https://example.invalid/"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.split("\n"),
+    ["-fsS", "-A", Model.OPEN_METEO_USER_AGENT, "--max-time", "8", "https://example.invalid/", ""]);
 });
 
 // Every `Process { … }` block of a file, by brace matching (they nest
