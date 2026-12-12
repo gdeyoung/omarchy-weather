@@ -83,18 +83,26 @@ const deviceLocation = () => {
   return { name: "Overland Park, Kansas", latitude: 38.98223, longitude: -94.67079 };
 };
 const loc = deviceLocation();
+// The four commands the plugin starts, as BarWidget.qml and Panel.qml build
+// them — caps included since 0.4.0 — so the live run below measures the real
+// pipelines under their deadlines, not a copy that drifted from them.
 const pipelines = (stateDir, units = "imperial") => ({
-  fetch: "mkdir -p " + JSON.stringify(stateDir)
-    + " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildForecastUrl(loc.latitude, loc.longitude, units)) + ") || exit 0"
-    + " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildAirUrl(loc.latitude, loc.longitude)) + " | jq '.current // {}' 2>/dev/null || echo '{}')"
+  fetch: Model.CAP_PREAMBLE + "mkdir -p " + JSON.stringify(stateDir)
+    + " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildForecastUrl(loc.latitude, loc.longitude, units))
+    + " | cap " + Model.BODY_CAP.forecast + ") || exit"
+    + " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(Model.buildAirUrl(loc.latitude, loc.longitude))
+    + " | cap " + Model.BODY_CAP.air + " | jq '.current // {}' 2>/dev/null || echo '{}')"
     + " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(new Date().toISOString())
     + " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(stateDir + "/here.json.tmp")
     + " && mv " + JSON.stringify(stateDir + "/here.json.tmp") + " " + JSON.stringify(stateDir + "/here.json"),
-  geocode: Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(loc.name))
+  geocode: Model.CAP_PREAMBLE + Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(loc.name))
+    + " | cap " + Model.BODY_CAP.geocode
     + " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'",
-  search: Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl("Kansas City"))
+  search: Model.CAP_PREAMBLE + Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl("Kansas City"))
+    + " | cap " + Model.BODY_CAP.geocode
     + " | jq -c '[.results[]? | {name, admin1, country_code, latitude, longitude}]'",
-  radar: "curl -fsS --max-time 8 https://api.rainviewer.com/public/weather-maps.json"
+  radar: Model.CAP_PREAMBLE + "curl -fsS --max-time 8 https://api.rainviewer.com/public/weather-maps.json"
+    + " | cap " + Model.BODY_CAP.radar
     + " | jq -c '{host: .host, path: (.radar.past[-1].path // \"\"), time: (.radar.past[-1].time // 0)}'",
 });
 const wrapped = (Probe, key, script, opts) =>
@@ -369,7 +377,13 @@ test("the radar's loading line never outlives a dead run, and the ⟳ it names d
   // run says the radar is unavailable — both name a retry that exists.
   const at = panel.indexOf("// \"radar loading…\" only while no run has finished");
   assert.ok(at > 0, "no radar caption comment");
-  const caption = panel.slice(at, panel.indexOf("color: root.muted(0.35)", at));
+  // The slice ends at the caption's own `textFormat` line — a boundary that
+  // does not move with the colour. (It used to end at `muted(0.35)`; when the
+  // caption moved to 0.7 for contrast, indexOf returned -1 and the slice
+  // silently grew to cover the rest of the file.)
+  const end = panel.indexOf("textFormat: Text.PlainText", at);
+  assert.ok(end > at, "the caption's textFormat line follows its text");
+  const caption = panel.slice(at, end);
   assert.match(caption, /radarProbeExit === -1\s*\n?\s*\?\s*"radar loading…"/);
   assert.match(caption, /radarProbeExit === 124 \|\| root\.radarProbeExit === 137/);
   assert.match(caption, /radarProbeDeadlineMs \/ 1000/);

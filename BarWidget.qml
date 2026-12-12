@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
@@ -82,8 +83,33 @@ BarWidget {
     return stateDir + "/" + key + ".json";
   }
 
+  // One run at a time: Quickshell starts a Process only once the previous run
+  // exited. While one runs, the next place waits here (the latest request
+  // wins) and starts when the run ends. The panel asks `isFetching` and
+  // `fetchOutcome` what to say for a tab (v0.4.0).
+  property string fetchingKey: ""
+  property var fetchQueue: null       // { key, lat, lon } waiting for the run
+  property var fetchOutcomes: ({})    // key → "ok" | "failed" | "deadline" | "oversized"
+  readonly property bool fetching: fetchProc.running || fetchQueue !== null
+
+  function isFetching(key) {
+    return (fetchProc.running && fetchingKey === key)
+      || (fetchQueue !== null && fetchQueue.key === key);
+  }
+
+  // How the last fetch for a place ended: "" until one has run.
+  function fetchOutcome(key) {
+    return fetchOutcomes[key] || "";
+  }
+
+  function fetchTried(key) {
+    return fetchOutcome(key) !== "";
+  }
+
   // One bash pipeline per location: open-meteo forecast + air quality merged
-  // into <key>.json with a fetchedAt stamp. Atomic via tmp+mv.
+  // into <key>.json with a fetchedAt stamp. Atomic via tmp+mv. Every body is
+  // read through `cap` (Model.CAP_PREAMBLE): a body that reaches its budget
+  // ends the run with Model.OVERSIZED_EXIT and nothing is written.
   function fetchKey(key, lat, lon) {
     if (key === "here") {
       var ll = hereLatLon();
@@ -99,6 +125,10 @@ BarWidget {
     }
     if (lat === undefined || lon === undefined || String(lat) === "" || String(lon) === "")
       return;
+    if (fetchProc.running) {
+      root.fetchQueue = { key: key, lat: lat, lon: lon };
+      return;
+    }
     var fUrl = Model.buildForecastUrl(lat, lon, units);
     var aUrl = Model.buildAirUrl(lat, lon);
     var file = stateFile(key);
@@ -106,46 +136,78 @@ BarWidget {
     fetchProc.command = Probe.wrap(Probe.DEADLINE_MS.fetch, [
       "bash",
       "-c",
-      "mkdir -p " + JSON.stringify(stateDir) +
-        " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(fUrl) + ") || exit 0" +
-        " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(aUrl) + " | jq '.current // {}' 2>/dev/null || echo '{}')" +
-        " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(stamp) +
-        " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(file + ".tmp") +
-        " && mv " + JSON.stringify(file + ".tmp") + " " + JSON.stringify(file)
+      Model.CAP_PREAMBLE
+        + "mkdir -p " + JSON.stringify(stateDir)
+        + " ; f=$(" + Model.openMeteoCurl(10) + JSON.stringify(fUrl)
+        + " | cap " + Model.BODY_CAP.forecast + ") || exit"
+        + " ; a=$(" + Model.openMeteoCurl(10) + JSON.stringify(aUrl)
+        + " | cap " + Model.BODY_CAP.air
+        + " | jq '.current // {}' 2>/dev/null || echo '{}')"
+        + " ; jq -n --argjson f \"$f\" --argjson a \"$a\" --arg s " + JSON.stringify(stamp)
+        + " '{forecast: $f, air: $a, fetchedAt: $s}' > " + JSON.stringify(file + ".tmp")
+        + " && mv " + JSON.stringify(file + ".tmp") + " " + JSON.stringify(file)
     ]);
+    root.fetchingKey = key;
     fetchProc.running = true;
+  }
+
+  // The run is over and its exit code is in the ledger: the place it ran for
+  // gets its outcome, the next queued place starts.
+  function fetchRunEnded() {
+    if (!fetchProc.running)
+      root.fetchingKey = "";
+    var q = root.fetchQueue;
+    root.fetchQueue = null;
+    if (q && !fetchProc.running)
+      root.fetchKey(q.key, q.lat, q.lon);
   }
 
   property string pendingGeocodeKey: ""
 
   function geocodeThenFetch(name, key) {
     geocodeProc.command = Probe.wrap(Probe.DEADLINE_MS.geocode, ["bash", "-c",
-      Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(name)) +
-        " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'"]);
+      Model.CAP_PREAMBLE + Model.openMeteoCurl(8) + JSON.stringify(Model.buildGeocodeUrl(name))
+        + " | cap " + Model.BODY_CAP.geocode
+        + " | jq -c '{lat: .results[0].latitude, lon: .results[0].longitude}'"]);
     geocodeProc.running = true;
     pendingGeocodeKey = key;
   }
 
   // ---- probe lifecycle (v0.3.1) -------------------------------------------
   // Every one-shot command runs under a hard deadline (Probe.js). Last exit
-  // code per command: 0 = clean, 124/137 = the run hit its deadline. A run
-  // that did not exit cleanly leaves the previous state file in place (its
-  // output is incomplete and rejected), and `running` clears on process death,
-  // so the timer, the panel or the ⟳ that started it simply starts the next.
+  // code per command: 0 = clean, 124/137 = the run hit its deadline, 65 = a
+  // body reached its byte cap (v0.4.0). A run that did not exit cleanly
+  // leaves the previous state file in place (its output is incomplete and
+  // rejected), and `running` clears on process death, so the timer, the panel
+  // or the ⟳ that started it simply starts the next.
   property int fetchProbeExit: -1
   property int geocodeProbeExit: -1
   property int probeFailures: 0      // non-zero exits since load
   property int probeDeadlines: 0     // of those, runs killed at their deadline
+  property int probeOversized: 0     // of those, runs cut off at a body cap
 
   function noteProbeExit(which: string, code: int) {
-    if (which === "fetch")
+    if (which === "fetch") {
       root.fetchProbeExit = code;
-    else
+      root.noteFetchOutcome(code);
+    } else
       root.geocodeProbeExit = code;
     if (code !== 0)
       root.probeFailures++;
     if (code === 124 || code === 137)
       root.probeDeadlines++;
+    if (code === Model.OVERSIZED_EXIT)
+      root.probeOversized++;
+  }
+
+  function noteFetchOutcome(code) {
+    if (root.fetchingKey === "")
+      return;
+    var next = {};
+    for (var k in root.fetchOutcomes)
+      next[k] = root.fetchOutcomes[k];
+    next[root.fetchingKey] = Model.fetchOutcome(code);
+    root.fetchOutcomes = next;
   }
 
   Process {
@@ -153,6 +215,7 @@ BarWidget {
     stdout: StdioCollector {}
     stderr: StdioCollector {}
     onExited: function (code) { root.noteProbeExit("fetch", code) }
+    onRunningChanged: if (!running) Qt.callLater(root.fetchRunEnded)
   }
 
   Process {
@@ -177,9 +240,42 @@ BarWidget {
     onTriggered: root.fetchKey("here")
   }
 
+  // The network coming back is the moment "no route" ends (laptop waking,
+  // Wi-Fi rejoining): fetch at once instead of waiting for the next tick.
+  readonly property bool online: Networking.connectivity === NetworkConnectivity.Full
+
+  // Whether a link that was down has been seen. The widget remembers it so
+  // that the link coming back is a regain — but "unknown" is not a loss, and
+  // the first "full" of a cold start is not a regain either: the cold start
+  // has already fetched.
+  property bool linkLossSeen: false
+
+  // The rule in one place: Model.connectivityStep decides, this fetches.
+  function connectivityChanged(state) {
+    var step = Model.connectivityStep(root.linkLossSeen,
+      state === NetworkConnectivity.Full,
+      state === NetworkConnectivity.Unknown);
+    root.linkLossSeen = step.lossSeen;
+    if (step.refetch)
+      root.fetchKey("here");
+  }
+
+  // The raw state, not the "online" boolean: a derived boolean cannot tell
+  // "not found out yet" from "no link".
+  Connections {
+    target: Networking
+    function onConnectivityChanged() {
+      root.connectivityChanged(Networking.connectivity);
+    }
+  }
+
   Component.onCompleted: {
     omarchyLocationView.reload();
     hereView.reload();
+    // A shell that starts while the link is known down has lost it already:
+    // the link coming back is a regain.
+    var c = Networking.connectivity;
+    root.linkLossSeen = c !== NetworkConnectivity.Full && c !== NetworkConnectivity.Unknown;
     // Cold start or cache older than one interval: refresh now; stale data
     // renders meanwhile.
     var stale = true;
@@ -220,9 +316,26 @@ BarWidget {
       panelLoader.item.toggle();
   }
 
+  // Settings are written the way the stock panels write them: the whole
+  // entry — its id, every key it already had, the changed keys — handed to
+  // the bar's facade, which rewrites the layout entry and saves shell.json.
+  // Applied locally first, so the tabs change at once. (v0.4.0: this replaces
+  // a `setSetting` call that no shell defines — pinned places and the label
+  // mode were never actually saved.)
+  function saveSettings(patch) {
+    var entry = { id: root.moduleName };
+    for (var existing in root.settings)
+      if (existing !== "id")
+        entry[existing] = root.settings[existing];
+    for (var key in patch)
+      entry[key] = patch[key];
+    root.settings = entry;
+    if (bar && bar.shell && typeof bar.shell.updateEntryInline === "function")
+      bar.shell.updateEntryInline(root.moduleName, entry);
+  }
+
   function cycleBarMode() {
-    if (typeof root.setSetting === "function")
-      root.setSetting("barExtra", Model.nextBarMode(barExtra));
+    root.saveSettings({ barExtra: Model.nextBarMode(barExtra) });
   }
 
   Loader {
@@ -246,6 +359,7 @@ BarWidget {
 
     Text {
       text: root.iconGlyph
+      textFormat: Text.PlainText
       font.family: root.fontFamily
       font.pixelSize: Style.font.iconLarge
       anchors.verticalCenter: parent.verticalCenter
@@ -253,6 +367,7 @@ BarWidget {
 
     Text {
       text: root.label
+      textFormat: Text.PlainText
       visible: root.label !== ""
       color: root.foreground
       font.family: root.fontFamily
